@@ -144,7 +144,8 @@ Runs `get`, then applies `handler` to each result. Objects are passed as diction
 
 ### `instance.save()`
 
-- On first save, `id` is auto-generated (if still `0`) via `_next_id()`; `_id` in Mongo mirrors `id`.
+- On first save, `_next_id()` assigns an ID if `id` is still `0`. Mongo's `_id` mirrors `id`.
+- If another writer takes that ID, `save()` tries up to three inserts in total, choosing a fresh ID each time. It retries only when Mongo identifies a single-field `_id` or `id` index conflict. After three collisions, `id` returns to `0` and `save()` raises `ErrorRepeat`. Explicit IDs and other duplicate keys never trigger a retry.
 - `created` is filled only when constructing objects that were not loaded from the DB. `updated` is refreshed only when the ORM detects actual changes.
 - `json(default=False)` ensures only non-default values hit the database. Setting an attribute back to its default or deleting it removes the field from Mongo, allowing `$exists` queries to reflect real intent.
 - Change detection splits updates into `$set`, `$unset`, `$push`, `$pull`, `$set` per embedded element. This is what lets ConSys modify nested arrays without clobbering untouched sibling objects.
