@@ -20,6 +20,7 @@ from .errors import ErrorInvalid, ErrorWrong, ErrorRepeat, ErrorUnsaved
 
 
 SYMBOLS = string.digits + string.ascii_letters
+_MAX_INSERT_ATTEMPTS = 3
 
 
 def _generate(length: int = 32) -> str:
@@ -703,7 +704,7 @@ class BaseModel:
 
         We can get a save conflict if:
         * Create instance with already existed `id`
-        * Parallel saving of instances without `id`
+        * Repeated collisions while allocating an automatic `id`
         * Saving changes for an instances that has already changed in DB
         ! We will not get a save conflict if we change a field
         that was not loaded from the database (`_loaded_values`)
@@ -787,24 +788,36 @@ class BaseModel:
 
             return
 
-        # Create
+        self._insert()
 
-        # NOTE: `id` may not be int
-        if self.id == 0:
-            self.id = self._next_id()
+    def _insert(self) -> None:
+        """Retry generated IDs when another writer inserts the same ID first."""
+        initial_id = self.id
+        auto_id = initial_id == 0
+        for attempt in range(1, _MAX_INSERT_ATTEMPTS + 1):
+            if auto_id:
+                self.id = self._next_id()
 
-        # Update time
-        self.updated = time.time()
+            self.updated = time.time()
+            data = self.json(default=False)
+            try:
+                self._coll.insert_one({"_id": self.id, **data})
+            except DuplicateKeyError as exc:
+                if auto_id:
+                    # The insert was rejected. Restore the original zero even if
+                    # the descriptor defaults to None or rejects assigning zero.
+                    self.__dict__["id"] = initial_id
 
-        data = self.json(default=False)
-
-        try:
-            self._coll.insert_one({"_id": self.id, **data})
-        except DuplicateKeyError as e:
-            raise ErrorRepeat(self._name) from e
-
-        # Update saved fields
-        self._loaded_values = deepcopy(data)
+                keys = (exc.details or {}).get("keyPattern") or {}
+                if (
+                    not auto_id
+                    or set(keys) not in ({"_id"}, {"id"})
+                    or attempt == _MAX_INSERT_ATTEMPTS
+                ):
+                    raise ErrorRepeat(self._name) from exc
+            else:
+                self._loaded_values = deepcopy(data)
+                return
 
     def rm(
         self,
