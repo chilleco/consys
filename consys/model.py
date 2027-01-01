@@ -807,7 +807,8 @@ class BaseModel:
                 if not auto_id or set(keys) not in ({"_id"}, {"id"}):
                     raise ErrorRepeat(self._name) from exc
 
-                self.id = 0
+                # Restore the default without passing 0 to a custom validator.
+                del self.id
                 if attempt == _MAX_INSERT_ATTEMPTS:
                     raise ErrorRepeat(self._name) from exc
             else:

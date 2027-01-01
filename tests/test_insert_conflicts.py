@@ -6,7 +6,7 @@ import pytest
 
 from consys._db import DuplicateKeyError
 from consys.errors import ErrorRepeat
-from consys.model import BaseModel
+from consys.model import Attribute, BaseModel
 
 
 def model_with_ids(*ids):
@@ -77,3 +77,30 @@ def test_repeated_collisions_are_bounded_and_allow_a_later_save():
     assert instance.id == 0
     instance.save()
     assert instance.id == 10
+
+
+@pytest.mark.parametrize("collisions", [1, 3])
+def test_retry_with_positive_id_validator(collisions):
+    record, collection = model_with_ids(7, 8, 9, 10)
+    checked = []
+
+    def positive_id(_collection, old, value):
+        checked.append((old, value))
+        return value > 0
+
+    class PositiveIdRecord(record):
+        id = Attribute(types=int, default=0, checking=positive_id)
+
+    collision = DuplicateKeyError("duplicate", details={"keyPattern": {"_id": 1}})
+    collection.insert_one.side_effect = [collision] * collisions + [None]
+    instance = PositiveIdRecord()
+
+    if collisions == 3:
+        with pytest.raises(ErrorRepeat):
+            instance.save()
+        assert instance.id == 0
+
+    instance.save()
+
+    assert instance.id == 7 + collisions
+    assert checked == [(0, value) for value in range(7, instance.id + 1)]
