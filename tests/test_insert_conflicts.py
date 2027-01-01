@@ -104,3 +104,54 @@ def test_retry_with_positive_id_validator(collisions):
 
     assert instance.id == 7 + collisions
     assert checked == [(0, value) for value in range(7, instance.id + 1)]
+
+
+def test_retry_restores_explicit_zero_when_descriptor_defaults_to_none():
+    record, collection = model_with_ids(7, 8, 9, 10)
+
+    class NullableIdRecord(record):
+        id = Attribute(types=int)
+
+    collision = DuplicateKeyError("duplicate", details={"keyPattern": {"_id": 1}})
+    collection.insert_one.side_effect = [collision] * 3 + [None]
+    instance = NullableIdRecord(id=0)
+
+    with pytest.raises(ErrorRepeat):
+        instance.save()
+
+    assert instance.id == 0
+    instance.save()
+    document = collection.insert_one.call_args.args[0]
+    assert document["_id"] == document["id"] == instance.id == 10
+    assert instance.get_changes() == {}
+
+
+def test_other_duplicate_does_not_reserve_a_generated_id():
+    record, collection = model_with_ids(7, 8)
+    duplicate = DuplicateKeyError("duplicate", details={"keyPattern": {"title": 1}})
+    collection.insert_one.side_effect = [duplicate, None]
+    instance = record(title="taken")
+
+    with pytest.raises(ErrorRepeat) as error:
+        instance.save()
+
+    assert error.value.__cause__ is duplicate
+    collection.insert_one.assert_called_once()
+    assert instance.id == 0
+    instance.title = "available"
+    instance.save()
+    assert instance.id == 8
+
+
+def test_unknown_insert_outcome_is_not_retried_or_reset():
+    record, collection = model_with_ids(7)
+    timeout = TimeoutError("outcome unknown")
+    collection.insert_one.side_effect = timeout
+    instance = record()
+
+    with pytest.raises(TimeoutError) as error:
+        instance.save()
+
+    assert error.value is timeout
+    assert instance.id == 7
+    collection.insert_one.assert_called_once()

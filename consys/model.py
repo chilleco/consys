@@ -792,7 +792,8 @@ class BaseModel:
 
     def _insert(self) -> None:
         """Retry generated IDs when another writer inserts the same ID first."""
-        auto_id = self.id == 0
+        initial_id = self.id
+        auto_id = initial_id == 0
         for attempt in range(1, _MAX_INSERT_ATTEMPTS + 1):
             if auto_id:
                 self.id = self._next_id()
@@ -802,14 +803,17 @@ class BaseModel:
             try:
                 self._coll.insert_one({"_id": self.id, **data})
             except DuplicateKeyError as exc:
-                # Other unique indexes cannot be fixed by picking another ID.
-                keys = (exc.details or {}).get("keyPattern") or {}
-                if not auto_id or set(keys) not in ({"_id"}, {"id"}):
-                    raise ErrorRepeat(self._name) from exc
+                if auto_id:
+                    # The insert was rejected. Restore the original zero even if
+                    # the descriptor defaults to None or rejects assigning zero.
+                    self.__dict__["id"] = initial_id
 
-                # Restore the default without passing 0 to a custom validator.
-                del self.id
-                if attempt == _MAX_INSERT_ATTEMPTS:
+                keys = (exc.details or {}).get("keyPattern") or {}
+                if (
+                    not auto_id
+                    or set(keys) not in ({"_id"}, {"id"})
+                    or attempt == _MAX_INSERT_ATTEMPTS
+                ):
                     raise ErrorRepeat(self._name) from exc
             else:
                 self._loaded_values = deepcopy(data)
